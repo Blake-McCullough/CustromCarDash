@@ -879,9 +879,13 @@ def _diag_verdict(d, st, rates, now):
                                "hears a signal it can't make sense of. Most likely H and L are SWAPPED, or the bitrate "
                                "/ crystal setting is wrong (should be 500 kbit/s, 12 MHz)."))
         elif c["rx_packets"] == 0 or (rates.get("rx_packets", 0) == 0 and st.fps == 0):
-            out.append(("bad", "No CAN traffic reaching the HAT, and no errors. Either the car's bus is asleep "
-                               "(ignition must be ON), or no signal arrives: H/L wire loose or on the wrong OBD pins "
-                               "(H = pin 6, L = pin 14), or no common ground between the Pi and the car."))
+            msg = ("No CAN traffic reaching the HAT. Either the car's bus is asleep (ignition must be ON), or no "
+                   "signal arrives: H/L wire loose or on the wrong OBD pins (H = pin 6, L = pin 14), or no common "
+                   "ground between the Pi and the car.")
+            if c["listen_only"]:      # the MCP2515 resets and disables its error counters in listen-only mode
+                msg += (" In listen-only mode the HAT can't count errors, so SWAPPED H/L also looks like this: "
+                        "try swapping the two wires (harmless).")
+            out.append(("bad", msg))
         if c["crystal_mhz"] and abs(c["crystal_mhz"] - 12) > 0.01 and abs(c["crystal_mhz"] - 8) > 0.01:
             out.append(("warn", f"Unusual crystal setting ({c['crystal_mhz']} MHz)."))
         if c["bitrate"] and c["bitrate"] != (st.vehicle.get("bitrate") or 500000):
