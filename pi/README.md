@@ -118,6 +118,12 @@ re-check the crystal setting. Only then start the engine.
 To go back to listen-only: `sudo ./setup_pi.sh && sudo reboot`.
 Try it without the car: `python3 dash_server.py --demo --obd` (a simulated engine computer answers).
 
+## "No CAN data"? Open the DIAG tab
+The **DIAG** tab (bottom bar) checks everything on the Pi itself and says in plain English what's wrong:
+whether the CAN HAT is detected, its mode/bitrate/crystal, frames per second reaching the HAT and the dash,
+CAN error counters (climbing = H and L swapped), and the Pi's power (under-voltage) and temperature.
+No SSH needed: check it on the screen in the car with the ignition ON.
+
 ## Skins and colours
 **Settings → SKIN** changes the whole look, including the 3D scene: **Neon Wire** (wireframe car on a grid),
 **Synthwave** (neon road at sunset, glossy car, low chase camera; try the ICE or NEON colour) and

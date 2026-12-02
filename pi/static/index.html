@@ -211,6 +211,19 @@
       <div class="tbl"><table><thead><tr><th>ID</th><th class="r">HZ</th><th>DATA</th><th>DECODED AS</th></tr></thead><tbody id="busrows"></tbody></table></div>
     </div>
   </section>
+
+  <section id="v-diag" class="view">
+    <div class="diagwrap">
+      <div class="card dverdict"><div class="label">DIAGNOSIS <small class="dim" id="d-when"></small></div><div id="d-verdict"></div></div>
+      <div class="dgrid">
+        <div class="card"><div class="label">CAN HAT · can0</div><div class="dkv" id="d-can"></div></div>
+        <div class="card"><div class="label">TRAFFIC</div><div class="dkv" id="d-traffic"></div></div>
+        <div class="card"><div class="label">ERRORS</div><div class="dkv" id="d-err"></div></div>
+        <div class="card"><div class="label">PI POWER &amp; HEAT</div><div class="dkv" id="d-pi"></div></div>
+      </div>
+      <div class="card dlog"><div class="label">KERNEL MESSAGES (mcp2515 / can0 / power)</div><pre id="d-kern"></pre></div>
+    </div>
+  </section>
 </main>
 
 <nav>
@@ -218,6 +231,7 @@
   <button data-view="graphs">GRAPHS</button>
   <button data-view="engine">ENGINE</button>
   <button data-view="bus">BUS</button>
+  <button data-view="diag">DIAG</button>
   <div class="spacer"></div>
   <span class="dim" id="unv"></span>
   <button data-view="settings" class="cog" title="Settings">&#9881;</button>

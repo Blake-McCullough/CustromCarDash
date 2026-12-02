@@ -115,7 +115,7 @@ buildSegs();
 
 document.addEventListener('contextmenu', e => e.preventDefault());
 
-const views = { drive: $('v-drive'), graphs: $('v-graphs'), engine: $('v-engine'), bus: $('v-bus'), settings: $('v-settings') };
+const views = { drive: $('v-drive'), graphs: $('v-graphs'), engine: $('v-engine'), bus: $('v-bus'), diag: $('v-diag'), settings: $('v-settings') };
 let view = 'drive';
 document.querySelectorAll('nav [data-view]').forEach(b => b.onclick = () => {
   view = b.dataset.view;
@@ -124,7 +124,63 @@ document.querySelectorAll('nav [data-view]').forEach(b => b.onclick = () => {
   setBus(view === 'bus');
   if (view === 'drive') requestAnimationFrame(() => car.resize());
   if (view === 'settings') renderSettings();
+  if (view === 'diag') pollDiag();
 });
+
+// ---------------------------------------------------------------- DIAG tab: /api/diag once a second while open
+let diagTimer = 0;
+async function pollDiag() {
+  clearTimeout(diagTimer);
+  if (view !== 'diag') return;
+  try {
+    const r = await fetch('/api/diag', { cache: 'no-store' });
+    renderDiag(await r.json());
+  } catch (e) {
+    $('d-verdict').innerHTML = '<div class="dv bad">Can\'t reach the dash backend.</div>';
+  }
+  diagTimer = setTimeout(pollDiag, 1000);
+}
+function renderDiag(d) {
+  const esc = t => String(t ?? '–').replace(/[&<>]/g, c => ({ '&': '&amp;', '<': '&lt;', '>': '&gt;' }[c]));
+  const kv = rows => rows.map(([k, v, cls]) => `<span>${k}</span><b class="${cls || ''}">${esc(v)}</b>`).join('');
+  const yes = (v, good = true) => (v === good ? 'okv' : 'badv');
+  $('d-when').textContent = '· live, every 1 s';
+  $('d-verdict').innerHTML = (d.verdict || []).map(v => `<div class="dv ${v.level}">${esc(v.text)}</div>`).join('');
+  const c = d.can, rt = d.rates || {}, ds = d.dash || {}, pi = d.pi || {};
+  $('d-can').innerHTML = c ? kv([
+    ['Interface', c.up ? 'UP' : 'DOWN', yes(c.up)],
+    ['State', c.state, c.state === 'ERROR-ACTIVE' ? 'okv' : 'badv'],
+    ['Mode', c.listen_only ? 'LISTEN-ONLY (safe)' : (c.ctrlmode.join(' ') || 'NORMAL (can transmit)'), c.listen_only ? 'okv' : 'warnv'],
+    ['Bitrate', c.bitrate ? `${c.bitrate / 1000} kbit/s` : '?'],
+    ['Crystal', c.crystal_mhz ? `${c.crystal_mhz} MHz` : '?'],
+    ['Service', pi.can0_service, pi.can0_service === 'active' ? 'okv' : 'warnv'],
+  ]) : kv([['can0', 'NOT FOUND', 'badv']]);
+  $('d-traffic').innerHTML = kv([
+    ['Frames/s (HAT)', rt.rx_packets ?? '…', rt.rx_packets > 0 ? 'okv' : 'badv'],
+    ['Frames/s (dash)', ds.fps, ds.fps > 0 ? 'okv' : 'badv'],
+    ['IDs seen', ds.nids],
+    ['Last frame', ds.last_frame_s == null ? 'never' : `${ds.last_frame_s} s ago`],
+    ['Total received', c ? c.rx_packets.toLocaleString() : '–'],
+    ['Source', `${ds.source} · ${ds.channel}`],
+  ]);
+  $('d-err').innerHTML = c ? kv([
+    ['Bus errors/s', rt.bus_error ?? 0, rt.bus_error > 0 ? 'badv' : 'okv'],
+    ['Bus errors (total)', c.bus_error, c.bus_error ? 'warnv' : ''],
+    ['Error-passive', c.error_passive, c.error_passive ? 'warnv' : ''],
+    ['Bus-off', c.bus_off, c.bus_off ? 'badv' : ''],
+    ['RX error counter', c.berr.rxerr ?? 0, (c.berr.rxerr || 0) > 0 ? 'warnv' : ''],
+    ['Dropped / overrun', `${c.rx_dropped} / ${c.rx_over}`],
+  ]) : kv([['can0', 'not found', 'badv']]);
+  $('d-pi').innerHTML = kv([
+    ['Under-voltage now', pi.undervolt_now == null ? '?' : pi.undervolt_now ? 'YES' : 'no', pi.undervolt_now == null ? '' : pi.undervolt_now ? 'badv' : 'okv'],
+    ['Under-voltage since boot', pi.undervolt_ever == null ? '?' : pi.undervolt_ever ? 'YES' : 'no', pi.undervolt_ever == null ? '' : pi.undervolt_ever ? 'warnv' : 'okv'],
+    ['CPU temp', pi.temp_c != null ? `${pi.temp_c} °C` : '?', pi.temp_c >= 80 ? 'badv' : pi.temp_c >= 70 ? 'warnv' : ''],
+    ['Throttled', pi.throttled_now == null ? '?' : pi.throttled_now ? 'YES' : 'no', pi.throttled_now ? 'badv' : ''],
+    ['Core volts', pi.core_volts],
+    ['Uptime · load', pi.uptime_s != null ? `${Math.floor(pi.uptime_s / 60)} min · ${pi.load}` : '?'],
+  ]);
+  $('d-kern').textContent = (d.kernel || []).join('\n') || '(none, or not readable without sudo)';
+}
 
 const car = new Car3D($('c3d'));
 const camNames = { auto: 'AUTO', orbit: 'ORBIT', chase: 'CHASE', side: 'SIDE', front: 'FRONT', top: 'TOP' };

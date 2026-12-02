@@ -147,6 +147,11 @@ car CAN (500k) → RS485 CAN HAT (MCP2515) → Linux SocketCAN can0 (listen-only
     probed at startup), else reports `software` and the page dims itself with the `#dim` overlay.
     Settings `bright` goes to 150% (default 130): above 100 the backlight stays at full and `applyBoost()`
     lifts the `--dim/--line/--panel` CSS colours and multiplies the bloom strength (`car.boost`, 0–1).
+  - `GET /api/diag`: for the **DIAG** tab. Reads `ip -details -statistics -json link show can0` (state, listen-only,
+    bitrate, crystal = clock×2, error counters, RX packets), `vcgencmd get_throttled` (under-voltage now/since boot),
+    CPU temp, uptime, kernel lines about mcp251x/can0/voltage, and `systemctl is-active can0`. Rates come from the
+    previous call. `_diag_verdict()` turns it into plain-English findings (no traffic → wiring/ground/ignition;
+    bus errors → H/L swapped or wrong bitrate; frames at the HAT but not the dash → restart; under-voltage).
   - `/static/*`: frontend. A middleware adds `Cache-Control: no-cache` so edits show on refresh.
 
 ### 4.2 WebSocket protocol (`/ws`)
@@ -221,7 +226,7 @@ Unverified signals get an amber "?".
 - **URL params:** `?keepfx` disables the automatic quality drop and the 3D pause (for testing). `?cursor` shows the mouse.
 - **Mouse pointer:** hidden by default (touch screen). Tapping **Ctrl** on its own toggles it, and so does
   Settings > Graphics > Mouse pointer. Saved as setting `cursor`.
-- **Views** (bottom nav): `drive`, `graphs`, `engine` (OBD-II tiles), `bus`, `settings` (⚙ button). Only the active view renders.
+- **Views** (bottom nav): `drive`, `graphs`, `engine` (OBD-II tiles), `bus`, `diag` (polls `/api/diag` every 1 s while open), `settings` (⚙ button). Only the active view renders.
 - **On each WS message (`onMsg`)** it updates `V` (decoded values) and the link/source pill, and computes:
   - `derive(now)` computes values that aren't on the bus and writes them into `V`:
     - `accel`/`longG`: slope of a least-squares line through the last 0.8 s of speed, smoothed

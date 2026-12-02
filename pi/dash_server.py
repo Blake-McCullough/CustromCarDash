@@ -793,6 +793,144 @@ async def vehicles_api(request):
                              headers={"Cache-Control": "no-cache"})
 
 
+# ---------------------------------------------------------------- diagnostics (DIAG tab)
+def _run(cmd, timeout=2):
+    try:
+        r = subprocess.run(cmd, capture_output=True, text=True, timeout=timeout)
+        return r.stdout if r.returncode == 0 else ""
+    except Exception:
+        return ""
+
+
+def _diag_collect(channel):
+    """Everything the DIAG tab shows, gathered in a worker thread (all of it is cheap)."""
+    d = {"can": None, "pi": {}, "kernel": []}
+    out = _run(["ip", "-details", "-statistics", "-json", "link", "show", channel])
+    try:
+        link = json.loads(out)[0]
+        info = link.get("linkinfo", {}).get("info_data", {})
+        xst = link.get("linkinfo", {}).get("info_xstats", {}) or {}
+        st = link.get("stats64", {}) or link.get("stats", {})
+        bt = info.get("bittiming", {})
+        clock = info.get("clock")
+        d["can"] = {
+            "up": "UP" in link.get("flags", []),
+            "state": info.get("state", "?"),
+            "listen_only": "LISTEN-ONLY" in (info.get("ctrlmode") or []),
+            "ctrlmode": info.get("ctrlmode") or [],
+            "bitrate": bt.get("bitrate"),
+            "sample_point": bt.get("sample_point"),
+            "clock": clock,
+            "crystal_mhz": round(clock * 2 / 1e6, 3) if clock else None,   # mcp251x reports osc / 2
+            "restart_ms": info.get("restart_ms"),
+            "berr": info.get("berr_counter") or {},
+            "restarts": xst.get("restarts", 0), "bus_error": xst.get("bus_error", 0),
+            "error_warning": xst.get("error_warning", 0), "error_passive": xst.get("error_passive", 0),
+            "bus_off": xst.get("bus_off", 0), "arbitration_lost": xst.get("arbitration_lost", 0),
+            "rx_packets": st.get("rx", {}).get("packets", 0), "rx_bytes": st.get("rx", {}).get("bytes", 0),
+            "rx_errors": st.get("rx", {}).get("errors", 0), "rx_dropped": st.get("rx", {}).get("dropped", 0),
+            "rx_over": st.get("rx", {}).get("over_errors", 0),
+            "tx_packets": st.get("tx", {}).get("packets", 0),
+        }
+    except (ValueError, IndexError, KeyError, TypeError):
+        pass
+    pi = d["pi"]
+    try:
+        pi["temp_c"] = round(int(Path("/sys/class/thermal/thermal_zone0/temp").read_text()) / 1000, 1)
+    except (OSError, ValueError):
+        pass
+    thr = _run(["vcgencmd", "get_throttled"]).strip()         # throttled=0x50005
+    if "=" in thr:
+        v = int(thr.split("=")[1], 16)
+        pi["throttled_raw"] = hex(v)
+        pi["undervolt_now"], pi["undervolt_ever"] = bool(v & 0x1), bool(v & 0x10000)
+        pi["throttled_now"], pi["throttled_ever"] = bool(v & 0x4), bool(v & 0x40000)
+    vc = _run(["vcgencmd", "measure_volts", "core"]).strip()
+    if "=" in vc:
+        pi["core_volts"] = vc.split("=")[1]
+    try:
+        pi["uptime_s"] = int(float(Path("/proc/uptime").read_text().split()[0]))
+        pi["load"] = Path("/proc/loadavg").read_text().split()[0]
+    except (OSError, ValueError, IndexError):
+        pass
+    for line in (_run(["dmesg"]) or _run(["journalctl", "-k", "-b", "--no-pager", "-o", "cat"], 4)).splitlines():
+        if re.search(r"mcp251|can0|spi0|under-?voltage", line, re.I):
+            d["kernel"].append(line.strip()[-160:])
+    d["kernel"] = d["kernel"][-8:]
+    pi["can0_service"] = _run(["systemctl", "is-active", "can0"]).strip() or "?"
+    return d
+
+
+def _diag_verdict(d, st, rates, now):
+    """Plain-English findings, worst first. level: bad | warn | ok | info."""
+    out = []
+    c = d.get("can")
+    age = now - st.last_frame if st.last_frame else None
+    if st.source == "demo":
+        out.append(("info", "Demo mode: data is simulated. These checks describe the Pi, not the car."))
+    if c is None and st.source != "demo":
+        out.append(("bad", "can0 doesn't exist: the CAN HAT isn't detected. Check the HAT is seated on all 40 pins "
+                           "(not shifted a row) and the mcp2515 overlay line in /boot/firmware/config.txt."))
+    elif c:
+        if not c["up"]:
+            out.append(("bad", "can0 is DOWN. Run: sudo systemctl restart can0"))
+        if c["state"] in ("BUS-OFF", "ERROR-PASSIVE") or rates.get("bus_error", 0) > 0:
+            out.append(("bad", f"CAN errors ({c['state']}, {rates.get('bus_error', 0):.0f} bus errors/s): the HAT "
+                               "hears a signal it can't make sense of. Most likely H and L are SWAPPED, or the bitrate "
+                               "/ crystal setting is wrong (should be 500 kbit/s, 12 MHz)."))
+        elif c["rx_packets"] == 0 or (rates.get("rx_packets", 0) == 0 and st.fps == 0):
+            out.append(("bad", "No CAN traffic reaching the HAT, and no errors. Either the car's bus is asleep "
+                               "(ignition must be ON), or no signal arrives: H/L wire loose or on the wrong OBD pins "
+                               "(H = pin 6, L = pin 14), or no common ground between the Pi and the car."))
+        if c["crystal_mhz"] and abs(c["crystal_mhz"] - 12) > 0.01 and abs(c["crystal_mhz"] - 8) > 0.01:
+            out.append(("warn", f"Unusual crystal setting ({c['crystal_mhz']} MHz)."))
+        if c["bitrate"] and c["bitrate"] != (st.vehicle.get("bitrate") or 500000):
+            out.append(("warn", f"can0 runs at {c['bitrate']} bit/s but the {st.vehicle.get('name', 'vehicle')} profile "
+                                f"expects {st.vehicle.get('bitrate') or 500000}."))
+        if rates.get("rx_packets", 0) > 0 and st.fps == 0 and st.source != "demo":
+            out.append(("bad", "The HAT receives frames but the dash doesn't: restart it with "
+                               "sudo systemctl restart impreza-dash"))
+        if c["rx_over"] or c["rx_dropped"]:
+            out.append(("warn", f"{c['rx_over'] + c['rx_dropped']} frames dropped/overrun since boot (harmless if small)."))
+    if st.error:
+        out.append(("bad", f"Dash can't open the bus: {st.error}"))
+    pi = d.get("pi", {})
+    if pi.get("undervolt_now"):
+        out.append(("bad", "Pi UNDER-VOLTAGE right now: the 5 V supply is too weak or the cable too thin. "
+                           "This causes random faults. Set the converter to 5.1-5.2 V and use a short, thick cable."))
+    elif pi.get("undervolt_ever"):
+        out.append(("warn", "The Pi has dropped below 4.63 V at some point since boot (e.g. while cranking)."))
+    if pi.get("temp_c", 0) >= 80:
+        out.append(("warn", f"Pi is hot ({pi['temp_c']} °C) and will slow down. Add a fan/heatsink."))
+    if st.fps > 0 and age is not None and age < 2:
+        out.insert(0, ("ok", f"CAN bus OK: {st.fps} frames/s from {len(st.ids)} IDs."))
+    if not out:
+        out.append(("ok", "No problems found."))
+    order = {"bad": 0, "warn": 1, "ok": 2, "info": 3}
+    return [{"level": l, "text": t} for l, t in sorted(out, key=lambda x: order[x[0]])]
+
+
+async def diag_api(request):
+    app = request.app
+    st = app["state"]
+    now = time.monotonic()
+    d = await asyncio.to_thread(_diag_collect, app["channel"])
+    rates = {}
+    prev = app.get("diag_prev")
+    if prev and d["can"] and prev["can"] and now > prev["t"]:
+        dt = now - prev["t"]
+        for k in ("rx_packets", "bus_error", "error_passive", "bus_off", "restarts", "rx_errors"):
+            rates[k] = max(0, d["can"][k] - prev["can"][k]) / dt
+    app["diag_prev"] = {"t": now, "can": d["can"]}
+    d["rates"] = {k: round(v, 1) for k, v in rates.items()}
+    d["dash"] = {"source": st.source, "error": st.error, "fps": st.fps, "nids": len(st.ids),
+                 "last_frame_s": max(0.0, round(now - st.last_frame, 1)) if st.last_frame else None,
+                 "channel": app["channel"], "vehicle": st.vehicle.get("name"),
+                 "ids": sorted(f"{i:03X}" for i in st.ids)[:40]}
+    d["verdict"] = _diag_verdict(d, st, rates, now)
+    return web.json_response(d, headers={"Cache-Control": "no-cache"})
+
+
 async def get_settings(request):
     try:
         data = json.loads(SETTINGS_FILE.read_text())
@@ -867,6 +1005,7 @@ def main():
     app.router.add_get("/", index)
     app.router.add_get("/ws", ws_handler)
     app.router.add_get("/api/settings", get_settings)
+    app.router.add_get("/api/diag", diag_api)
     app.router.add_get("/api/vehicles", vehicles_api)
     app.router.add_post("/api/vehicle", vehicles_api)
     app.router.add_post("/api/settings", post_settings)
